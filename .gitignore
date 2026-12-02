@@ -21,3 +21,5 @@ DerivedData/
 xcuserdata/
 *.xcuserstate
 ios/build/
+
+ios/E2E/.build/

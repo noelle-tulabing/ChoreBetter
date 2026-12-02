@@ -15,12 +15,13 @@ struct ChoreBetterApp: App {
                     )
                 } else if auth.isLoading {
                     ProgressView("Checking session…")
-                } else if auth.session != nil {
-                    ContentView()
+                } else if let client = auth.client, let session = auth.session {
+                    ContentView(store: DemoStore(backend: ChoreBackend(client: client)))
+                        .id(session.user.id)
                         .safeAreaInset(edge: .top, spacing: 0) {
                             HStack(spacing: 10) {
                                 Image(systemName: "person.crop.circle.badge.checkmark")
-                                Text("Signed in · chore data is still demo-only")
+                                Text("Signed in")
                                     .font(.footnote)
                                 Spacer()
                                 Button("Sign out") {

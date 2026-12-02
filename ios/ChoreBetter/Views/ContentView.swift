@@ -1,12 +1,14 @@
 import SwiftUI
 
 struct ContentView: View {
-    @State private var store = DemoStore()
+    @State private var store: DemoStore
     @State private var date = Calendar.current.startOfDay(for: Date())
     @State private var mine = true
     @State private var allChores = false
     @State private var sheet: ChoreSheet?
     @State private var error: String?
+
+    init(store: DemoStore = DemoStore()) { _store = State(initialValue: store) }
 
     var body: some View {
         NavigationStack {
@@ -21,6 +23,11 @@ struct ContentView: View {
                 .padding(.bottom, 88)
                 .frame(maxWidth: 640)
                 .frame(maxWidth: .infinity)
+            }
+            .refreshable { await store.reload() }
+            .task { await store.reload() }
+            .onChange(of: store.syncError) { _, message in
+                if let message { error = message; store.syncError = nil }
             }
             .background(Color(.systemBackground))
             .toolbar(.hidden, for: .navigationBar)
@@ -149,6 +156,9 @@ struct ContentView: View {
         switch item {
         case .profile:
             List {
+                if store.isRemote {
+                    Section("Signed in as") { Text(store.person.name) }
+                } else {
                 Section("Switch profile") {
                     ForEach(store.people) { person in
                         Button {
@@ -167,12 +177,14 @@ struct ContentView: View {
                         }
                     }
                 }
+                }
                 Section {
                     Label("\(store.person.name): \(store.streak)-day streak", systemImage: "flame")
                     if store.canManage { Button("Share current list") { sheet = .share } }
                     if store.person.isManager { Button("Create list") { sheet = .newList } }
                 } footer: {
-                    Text("Demo profiles. Changes stay in this session and reset when you relaunch the app.")
+                    Text(store.isRemote ? "Changes are saved to your household account."
+                                        : "Demo profiles. Changes stay in this session and reset when you relaunch the app.")
                 }
             }
             .navigationTitle("Household")
