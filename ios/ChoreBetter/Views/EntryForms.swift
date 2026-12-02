@@ -4,19 +4,28 @@ struct ChoreEditor: View {
     let chore: Chore?
     let members: [Person]
     let date: Date
+    let canDelete: Bool
     let save: (String, Int, String?, Frequency) throws -> Void
+    let delete: (Chore) throws -> Void
+    let onDelete: () -> Void
     @State private var title: String
     @State private var points: String
     @State private var assigneeID: String
     @State private var frequency: Frequency
     @State private var error: String?
+    @State private var showingDeleteConfirmation = false
 
-    init(chore: Chore?, members: [Person], date: Date,
-         save: @escaping (String, Int, String?, Frequency) throws -> Void) {
+    init(chore: Chore?, members: [Person], date: Date, canDelete: Bool = false,
+         save: @escaping (String, Int, String?, Frequency) throws -> Void,
+         delete: @escaping (Chore) throws -> Void = { _ in },
+         onDelete: @escaping () -> Void = {}) {
         self.chore = chore
         self.members = members
         self.date = date
+        self.canDelete = canDelete
         self.save = save
+        self.delete = delete
+        self.onDelete = onDelete
         _title = State(initialValue: chore?.title ?? "")
         _points = State(initialValue: String(chore?.points ?? 10))
         _assigneeID = State(initialValue: chore.map { $0.assigneeID ?? "" } ?? members.first?.id ?? "")
@@ -38,6 +47,14 @@ struct ChoreEditor: View {
             } footer: {
                 Text("Starts \((chore?.startDate ?? date).formatted(date: .abbreviated, time: .omitted)). Completed chores keep their original points.")
             }
+            if canDelete, chore != nil {
+                Section {
+                    Button("Delete chore", systemImage: "trash", role: .destructive) {
+                        showingDeleteConfirmation = true
+                    }
+                    .accessibilityIdentifier("deleteChore")
+                }
+            }
             if let error { Section { Text(error).foregroundStyle(.red).accessibilityIdentifier("formError") } }
         }
         .navigationTitle(chore == nil ? "Add chore" : "Edit chore")
@@ -53,9 +70,22 @@ struct ChoreEditor: View {
                 .accessibilityIdentifier("saveEntry")
             }
         }
+        .confirmationDialog("Delete this chore?", isPresented: $showingDeleteConfirmation, titleVisibility: .visible) {
+            Button("Delete chore", role: .destructive) {
+                guard let chore else { return }
+                do {
+                    try delete(chore)
+                    onDelete()
+                } catch {
+                    self.error = error.localizedDescription
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This removes the chore from the list. Completed points stay in the household's history.")
+        }
     }
 }
-
 struct ListEditor: View {
     let save: (String) throws -> Void
     @State private var name = ""

@@ -105,9 +105,6 @@ struct ContentView: View {
                 HStack(spacing: 8) {
                     filter("Mine", selected: mine) { mine = true }
                     filter("Everyone", selected: !mine) { mine = false }
-                    if store.canManage {
-                        filter("All chores", selected: allChores) { allChores.toggle() }
-                    }
                 }
             }
         }
@@ -226,12 +223,16 @@ struct ContentView: View {
                 sheet = nil
             }
         case .chore(let chore):
-            ChoreEditor(chore: chore, members: store.members, date: date) { title, points, assignee, frequency in
+            ChoreEditor(chore: chore, members: store.members, date: date, canDelete: store.canManage, save: { title, points, assignee, frequency in
                 try store.saveChore(existing: chore, title: title, points: points, assigneeID: assignee, frequency: frequency, date: date)
                 if assignee != store.personID { mine = false }
                 if frequency == .none || assignee == nil { allChores = true }
                 sheet = nil
-            }
+            }, delete: { chore in
+                try store.deleteChore(chore)
+            }, onDelete: {
+                sheet = nil
+            })
         }
     }
 }

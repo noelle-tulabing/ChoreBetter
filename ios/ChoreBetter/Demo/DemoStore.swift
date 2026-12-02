@@ -64,7 +64,6 @@ final class DemoStore {
                 && (!mine || (done?.personID ?? chore.assigneeID) == personID)
         }
     }
-
     private func activeDays(for id: String, in records: [Completion]) -> Set<Date> {
         Set(records.filter { $0.personID == id }.map { $0.date })
     }
@@ -84,7 +83,6 @@ final class DemoStore {
         }
         return count
     }
-
     func toggle(_ chore: Chore, on date: Date) throws {
         try require(activeList?.id == chore.listID, "This list isn't shared with you.")
         let done = completion(for: chore, on: date)
@@ -134,6 +132,15 @@ final class DemoStore {
             chores.append(Chore(id: UUID(), listID: list.id, title: title, assigneeID: assigneeID,
                                 frequency: frequency, points: points, startDate: calendar.startOfDay(for: date)))
         }
+    }
+    func deleteChore(_ chore: Chore) throws {
+        guard let list = activeList else { throw DemoError(message: "Choose a list first.") }
+        try require(canManage, "Only the list manager can delete chores.")
+        try require(chore.listID == list.id, "Choose this chore's list first.")
+        guard let index = chores.firstIndex(where: { $0.id == chore.id }) else {
+            throw DemoError(message: "Chore not found.")
+        }
+        chores.remove(at: index)
     }
     func addReward(title: String, cost: Int, minutes: Int) throws {
         guard let list = activeList else { throw DemoError(message: "Choose a list first.") }
