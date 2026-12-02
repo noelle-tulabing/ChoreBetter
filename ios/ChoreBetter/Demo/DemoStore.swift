@@ -6,10 +6,36 @@ struct DemoError: LocalizedError {
     var errorDescription: String? { message }
 }
 
-// In-memory UI demo only. Replace this state/actions with the backend integration.
+struct ChoreSnapshot {
+    var meID: String
+    var people: [Person]
+    var lists: [ChoreList]
+    var chores: [Chore]
+    var completions: [Completion]
+    var rewards: [Reward]
+    var redemptions: [Redemption]
+}
+
+/// Persistence behind the store (implemented by ChoreBackend). Kept as a protocol so the demo
+/// checks compile without the Supabase package.
+protocol ChorePersistence: Sendable {
+    var calendar: Calendar { get }
+    func load() async throws -> ChoreSnapshot
+    func share(with memberID: String) async throws
+    func save(_ chore: Chore) async throws
+    func delete(_ chore: Chore) async throws
+    func add(_ reward: Reward) async throws
+    func complete(_ chore: Chore, on day: Date) async throws
+    func uncomplete(_ chore: Chore, on day: Date) async throws
+    func redeem(_ reward: Reward) async throws
+    func describe(_ error: Error) -> String
+}
+
+// UI state and actions. Without a backend it is an in-memory demo; with one, every successful
+// local change is also pushed to Supabase (in order), and a failed push reloads server state.
 @MainActor @Observable
 final class DemoStore {
-    let people = [Person(id: "alex", name: "Alex", isManager: true),
+    private(set) var people = [Person(id: "alex", name: "Alex", isManager: true),
                   Person(id: "noelle", name: "Noelle", isManager: false),
                   Person(id: "sam", name: "Sam", isManager: false),
                   Person(id: "riley", name: "Riley", isManager: false)]
@@ -20,12 +46,17 @@ final class DemoStore {
     private(set) var redemptions: [Redemption] = []
     var personID = "alex"
     var selectedListID: UUID
+    var syncError: String?
     let calendar: Calendar
     private let now: () -> Date
+    private let backend: (any ChorePersistence)?
+    private var tail: Task<Void, Never>?
+    var isRemote: Bool { backend != nil }
 
     init(calendar: Calendar = .current, now: @escaping () -> Date = { Date() }) {
         self.calendar = calendar
         self.now = now
+        backend = nil
         let homeID = UUID()
         selectedListID = homeID
         lists = [ChoreList(id: homeID, name: "Household chores", ownerID: "alex",
@@ -39,8 +70,48 @@ final class DemoStore {
                    Reward(id: UUID(), listID: homeID, title: "30 minutes of screen time", cost: 40, screenMinutes: 30)]
     }
 
+    /// Starts empty and fills from Supabase via `reload()`.
+    init(backend: any ChorePersistence, now: @escaping () -> Date = { Date() }) {
+        self.backend = backend
+        calendar = backend.calendar
+        self.now = now
+        personID = ""
+        selectedListID = UUID()
+        people = []
+        lists = []
+        chores = []
+        rewards = []
+    }
+
+    func reload() async {
+        await tail?.value
+        await refresh()
+    }
+    private func refresh() async {
+        guard let backend else { return }
+        do {
+            let s = try await backend.load()
+            personID = s.meID
+            people = s.people; lists = s.lists; chores = s.chores
+            completions = s.completions; rewards = s.rewards; redemptions = s.redemptions
+        } catch {
+            syncError = backend.describe(error)
+        }
+    }
+    private func push(_ op: @escaping (any ChorePersistence) async throws -> Void) {
+        guard let backend else { return }
+        let previous = tail
+        tail = Task {
+            await previous?.value
+            do { try await op(backend) } catch {
+                syncError = backend.describe(error)
+                await refresh()
+            }
+        }
+    }
+
     var today: Date { calendar.startOfDay(for: now()) }
-    var person: Person { people.first { $0.id == personID }! }
+    var person: Person { people.first { $0.id == personID } ?? Person(id: personID, name: "You", isManager: true) }
     var visibleLists: [ChoreList] { lists.filter { $0.memberIDs.contains(personID) } }
     var activeList: ChoreList? { visibleLists.first { $0.id == selectedListID } ?? visibleLists.first }
     var canManage: Bool { activeList.map { canManage($0.id) } ?? false }
@@ -93,14 +164,17 @@ final class DemoStore {
             try require(balance(for: personID, completions: remaining) >= 0,
                         "Can't uncheck: these points have already been spent.")
             completions = remaining
+            push { try await $0.uncomplete(chore, on: self.today) }
         } else {
             try require(chore.isScheduled(on: date, calendar: calendar), "This chore isn't scheduled today.")
             completions.append(Completion(choreID: chore.id, date: today, personID: personID, points: chore.points))
+            push { try await $0.complete(chore, on: self.today) }
         }
     }
 
     func createList(name: String) throws {
         try require(person.isManager, "Only managers can create lists.")
+        try require(!isRemote, "Your household list already exists. Share it from the profile screen.")
         let name = try validatedName(name)
         let list = ChoreList(id: UUID(), name: name, ownerID: personID, memberIDs: [personID])
         lists.append(list)
@@ -112,6 +186,7 @@ final class DemoStore {
         try require(people.contains { $0.id == memberID }, "That member doesn't exist.")
         guard let index = lists.firstIndex(where: { $0.id == list.id }) else { return }
         lists[index].memberIDs.insert(memberID)
+        push { try await $0.share(with: memberID) }
     }
     func saveChore(existing: Chore?, title: String, points: Int, assigneeID: String?, frequency: Frequency, date: Date) throws {
         guard let list = activeList else { throw DemoError(message: "Choose a list first.") }
@@ -128,9 +203,13 @@ final class DemoStore {
             chores[index].points = points
             chores[index].assigneeID = assigneeID
             chores[index].frequency = frequency
+            let saved = chores[index]
+            push { try await $0.save(saved) }
         } else {
-            chores.append(Chore(id: UUID(), listID: list.id, title: title, assigneeID: assigneeID,
-                                frequency: frequency, points: points, startDate: calendar.startOfDay(for: date)))
+            let chore = Chore(id: UUID(), listID: list.id, title: title, assigneeID: assigneeID,
+                              frequency: frequency, points: points, startDate: calendar.startOfDay(for: date))
+            chores.append(chore)
+            push { try await $0.save(chore) }
         }
     }
     func deleteChore(_ chore: Chore) throws {
@@ -141,6 +220,7 @@ final class DemoStore {
             throw DemoError(message: "Chore not found.")
         }
         chores.remove(at: index)
+        push { try await $0.delete(chore) }
     }
     func addReward(title: String, cost: Int, minutes: Int) throws {
         guard let list = activeList else { throw DemoError(message: "Choose a list first.") }
@@ -148,13 +228,16 @@ final class DemoStore {
         let title = try validatedName(title)
         try require((1...10_000).contains(cost), "Cost must be between 1 and 10,000 points.")
         try require((0...1_440).contains(minutes), "Screen time must be between 0 and 1,440 minutes.")
-        rewards.append(Reward(id: UUID(), listID: list.id, title: title, cost: cost, screenMinutes: minutes))
+        let reward = Reward(id: UUID(), listID: list.id, title: title, cost: cost, screenMinutes: minutes)
+        rewards.append(reward)
+        push { try await $0.add(reward) }
     }
     func redeem(_ reward: Reward) throws {
         try require(currentRewards.contains { $0.id == reward.id }, "This reward isn't shared with you.")
         try require(reward.screenMinutes == 0, "Screen-time rewards aren't connected. No points were spent.")
         try require(points >= reward.cost, "You don't have enough points yet.")
         redemptions.append(Redemption(personID: personID, title: reward.title, cost: reward.cost))
+        push { try await $0.redeem(reward) }
     }
     private func validatedName(_ name: String) throws -> String {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
